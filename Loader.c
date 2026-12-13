@@ -1,6 +1,8 @@
 
-// gcc -static -pie -nostdlib -fno-builtin -g -fno-stack-protector loader.c freestanding.c -o loader
+// gcc -static -no-pie -Wl,-Ttext-segment=0x70000000 -nostdlib -fno-builtin -g -fno-stack-protector loader.c freestanding.c -o loader
 
+
+//gcc -static -pie -nostdlib -fno-builtin -g -fno-stack-protector loader.c freestanding.c -o loader
 
 #include "freestanding.h"
 #include <elf.h>
@@ -8,7 +10,7 @@
 #define MAX_SYMBOLS 0x1000
 #define STACK_SZ 0x10000
 
-#define program "main"
+#define program "final_main"
 
 //----------------------------------------------structs----------------------------
 struct MemoryRange{
@@ -19,6 +21,7 @@ struct MemoryRange{
 struct Global_sym{
     char *name;
     unsigned long long addr;
+    bool is_weak;
 };
 
 struct TLS{
@@ -93,6 +96,8 @@ void build_path(char *buffer , char *dir,char *file){       //build a path for t
 //-----------------------------------------------main----------------------------
 int main(int argc, char *argv[], char *envp[]){
     int fd = open(program,0x0);
+    int libd_jmp_check = 0;
+    int libd_glob_check = 0;
     if(fd < 0){
         print("error in open the file");
         return 0;
@@ -309,10 +314,11 @@ int main(int argc, char *argv[], char *envp[]){
             if(d_symtab[i].st_shndx == SHN_UNDEF){
                 continue;
             }
-
+            
            struct Global_sym curr_sym;
            char * name = (char *)(d_symtab[i].st_name + d_strtab);
            curr_sym.name = name;
+           curr_sym.is_weak =   ELF64_ST_BIND(d_symtab[i].st_info) == STB_WEAK;
            unsigned long long d_addr = (unsigned long long)base_addr + d_symtab[i].st_value;
            curr_sym.addr = d_addr;
            global_sym_table[global_sym_table_index] = curr_sym;
@@ -408,7 +414,7 @@ int main(int argc, char *argv[], char *envp[]){
             }
             int so_count_phdr = so_header.e_phnum;
             unsigned int so_phdr_sz = so_header.e_phentsize;
-            unsigned long long so_start_addr = 0xfffffffffff;
+            unsigned long long so_start_addr = 0xffffffffffff;
             unsigned long long so_end_addr = 0; 
             for(int j=0;j<so_count_phdr;j++){
                 lseek(win_fds[i],so_header.e_phoff + (long)j * so_phdr_sz ,SEEK_SET);
@@ -465,7 +471,7 @@ int main(int argc, char *argv[], char *envp[]){
                     so_dyn_table = (Elf64_Dyn *)(so_base_load + so_pro_phdr.p_vaddr);
                 }
 
-                if(so_pro_phdr.p_type == PT_TLS){                                   //TLS
+                if(so_pro_phdr.p_type == PT_TLS){                                                //TLS
                     tls_table[tls_table_index].p_offset = so_pro_phdr.p_offset;
                     tls_table[tls_table_index].p_align = so_pro_phdr.p_align;
                     tls_table[tls_table_index].p_filesz = so_pro_phdr.p_filesz;
@@ -539,11 +545,13 @@ int main(int argc, char *argv[], char *envp[]){
                 if(so_symtab[j].st_shndx == SHN_UNDEF){
                     continue;
                 }
+                 
                 struct Global_sym curr_sym;
                 char *so_temp_name = (char *)((unsigned long long)so_strtab + so_symtab[j].st_name);
                 unsigned long long so_temp_addr = (unsigned long long)so_symtab[j].st_value + so_base_load;
                 curr_sym.addr = so_temp_addr;
                 curr_sym.name = so_temp_name;
+                curr_sym.is_weak = ELF64_ST_BIND(so_symtab[j].st_info) == STB_WEAK;
                 global_sym_table[global_sym_table_index] = curr_sym;
                 global_sym_table_index++;
             }
@@ -570,8 +578,7 @@ int main(int argc, char *argv[], char *envp[]){
                     if(so_type_rela == R_X86_64_GLOB_DAT){
                     
 
-                        unsigned long long so_hole_addr =
-                            so_base_load + so_curr_rela.r_offset;
+                        unsigned long long so_hole_addr = so_base_load + so_curr_rela.r_offset;
 
                         for(int p = 0; p < count_ranges; p++){
                             if(so_hole_addr >= protected_ranges[p].start &&
@@ -599,7 +606,7 @@ int main(int argc, char *argv[], char *envp[]){
                             }
                         }
                         
-                        if(!found){
+                        if(!found){                                         //if want found it may be waeak if its wak so the addr is 0
                             if(ELF64_ST_BIND(sym->st_info) == STB_WEAK){
                                 symbol_address = 0;          
                             } else {
@@ -609,19 +616,16 @@ int main(int argc, char *argv[], char *envp[]){
                             }
                         }
 
-                        unsigned long long *so_hole_addr_ptr =
-                            (unsigned long long *)so_hole_addr;
+                        unsigned long long *so_hole_addr_ptr = (unsigned long long *)so_hole_addr;
 
                         *so_hole_addr_ptr = symbol_address;
-        
-                        
-
+                   
                     }
                     
                 }
 
             }
-            int global_sym_table_len =  global_sym_table_index+1;
+            int global_sym_table_len =  global_sym_table_index;
             if(so_pltsz != 0 && so_plt != NULL){
                 
                 unsigned long so_jmp_sym_count = so_pltsz/sizeof(Elf64_Rela);
@@ -698,10 +702,26 @@ int main(int argc, char *argv[], char *envp[]){
                     Elf64_Sym rela_sym = d_symtab[sym_idx];
                     char *name_sym = d_strtab + rela_sym.st_name;
                     unsigned long long resolved_addr = 0;
+                    bool found = false;
                     for(int j=0; j< global_sym_table_index; j++){
                         if(strcmp(name_sym, global_sym_table[j].name)){
                             resolved_addr = global_sym_table[j].addr;
+                            libd_glob_check++;
+                            found = true;
+                            print(name_sym);
+                            print_hex(resolved_addr);
                             break;
+                        }
+                    }
+                    print(name_sym);
+                    if(!found && ELF64_ST_BIND(rela_sym.st_info) == STB_WEAK){
+                        libd_glob_check++;
+                        resolved_addr = 0;
+                    }
+                    else{
+                        if(!found){
+                            print("error in symbol");
+                            return 1;
                         }
                     }
                     *hole_addr_ptr = resolved_addr;
@@ -731,21 +751,30 @@ int main(int argc, char *argv[], char *envp[]){
                             return 1;
                         }  
                     }
-                    
                     bool found = false;
-                    for(int j =0 ; j< global_sym_table_len ; j++){              
+                    for(int j =0 ; j< global_sym_table_len ; j++){    
                         if(strcmp(name , global_sym_table[j].name)){
                             found = true;
                             resolved_addr = global_sym_table[j].addr;
+                            libd_jmp_check++;
+                            print(name);
+                            print("a");
+                            print_hex(resolved_addr);
                             break;
                         }
                     }
-                    if(!found){
-                        print("unresolved symbol");
+                    if(!found && ELF64_ST_BIND(rela_sym.st_info) == STB_WEAK){
+                        libd_jmp_check++;
+                        resolved_addr = 0;
                     }
                     else{
-                        *hole_addr_ptr = resolved_addr;
+                        if(!found){
+                            print("error in one of the symbol");
+                            return 1;
+                        }
                     }
+                    *hole_addr_ptr = resolved_addr;
+                    
                 }
             }
             
@@ -1056,13 +1085,17 @@ int main(int argc, char *argv[], char *envp[]){
    Elf64_Addr entry_point = load_bias + pro_header.e_entry;
    
     
-
+print("jmp:");
+print_hex(libd_jmp_check);
+print("glob:");
+print_hex(libd_glob_check);
     
 
+
 close(fd);
- int t = sys_getuid();
+int t = sys_getuid();
  
-    __asm__ volatile(
+__asm__ volatile(
         "mov %0, %%rsp\n"
         "xor %%rbp, %%rbp\n"
         "jmp *%1\n"
