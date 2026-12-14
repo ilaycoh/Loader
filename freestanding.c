@@ -37,6 +37,7 @@ void print_hex(uint64_t number);
 unsigned int sys_setresgid(unsigned int real_gid, unsigned int egid, unsigned int sgid);
 unsigned int sys_setresuid(unsigned int real_uid, unsigned int euid, unsigned int suid);
 unsigned int sys_getuid();
+int mprotect(void *addr, unsigned long len, int prot);
 //============================================================================
 
 
@@ -92,6 +93,17 @@ void __attribute__ ((naked)) _start(void){
 }
 
 
+
+int mprotect(void *addr, unsigned long len, int prot){
+    long ret;
+    __asm__ volatile(
+        "syscall"
+        : "=a"(ret)
+        : "a"(10), "D"(addr), "S"(len), "d"(prot)
+        : "rcx", "r11", "memory"
+    );
+    return (int)ret;
+}
 
 
 ssize_t read(int fd, void *buf, size_t count){          //read
@@ -257,7 +269,6 @@ void print_hex(uint64_t number){                                                
     return;
 
 }
-
 
 
 
