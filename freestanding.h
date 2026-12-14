@@ -2,7 +2,7 @@
 #define FREESTANDING_H
 
 
- 
+
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -46,6 +46,7 @@ unsigned int sys_setresgid(unsigned int real_gid, unsigned int egid, unsigned in
 unsigned int sys_setresuid(unsigned int real_uid, unsigned int euid, unsigned int suid);
 unsigned int sys_getuid();
 bool strcmp(char *str1, char *str2);
+int mprotect(void *addr, unsigned long len, int prot);
 
 
 #endif
